@@ -370,7 +370,13 @@ const FinanceModule = (function () {
     'NelsonCheck','LakshmanCheck','ApprovedBy','PassedBy','UDNumber','Date',
     // Added after the fact, appended at the end — which bank account the
     // Disbursement Officer paid from, selected at the moment of release.
-    'Bank'];
+    'Bank',
+    // ADDED Dec 2026 — the Disbursement Officer's "Remarks (optional)" from
+    // the Release Payment box, now also written here (it was only ever
+    // stored in FinanceRequests.PaymentRemarks before). Appended at the
+    // end, so an existing month's tab just needs a "Remarks" heading in
+    // the next free column (right after Bank) — no other column moves.
+    'Remarks'];
 
   // FinanceBudgets — one row per Category × Financial Year, the source of
   // truth for "Total Budget" (this isn't derivable from anything else —
@@ -7941,7 +7947,8 @@ const FinanceModule = (function () {
       // request — payment already happened, so there's nothing left for
       // this field to wait on. Blank for every normal request, same as
       // before this feature existed.
-      Bank: (existing && existing.row.Bank) || req.ProcurementBank || ''
+      Bank: (existing && existing.row.Bank) || req.ProcurementBank || '',
+      Remarks: (existing && existing.row.Remarks) || ''
     };
 
     try {
@@ -8208,7 +8215,7 @@ const FinanceModule = (function () {
       }
       const entry = await readExpenseRow(req.ExpenseTab, requestId);
       if (!entry) throw new Error('Expense Sheet entry not found');
-      const updatedEntry = Object.assign({}, entry.row, { UDNumber: udNumber, Date: formatStampDate(new Date(releaseDate)), Bank: bank });
+      const updatedEntry = Object.assign({}, entry.row, { UDNumber: udNumber, Date: formatStampDate(new Date(releaseDate)), Bank: bank, Remarks: remarks });
       await MVOA.sheetsUpdateRow(req.ExpenseTab, entry.rowNumber, objToRow(EXPENSE_COLS, updatedEntry));
       await markPaid(requestId, udNumber, { releaseDate, remarks });
       await loadAll(true);
@@ -8299,9 +8306,9 @@ const FinanceModule = (function () {
       // (the UTR/Cheque/UD reference) and Date (the Disbursement Officer's
       // payment-release date — distinct from Passed By/Approved By's own
       // dates) are moved to display together, right after Bank.
-      const HIDDEN_COLS = new Set(['RequestID', 'NelsonCheck', 'LakshmanCheck', 'UDNumber', 'Date']);
+      const HIDDEN_COLS = new Set(['RequestID', 'NelsonCheck', 'LakshmanCheck', 'UDNumber', 'Date', 'Remarks']);
       const header = EXPENSE_COLS.filter(c => !HIDDEN_COLS.has(c));
-      header.push('UDNumber', 'Date');
+      header.push('UDNumber', 'Date', 'Remarks');
       // Columns holding money — display with Indian comma grouping
       // (1,00,000 style: thousands, then lakhs/crores) rather than the
       // raw digit string.
@@ -8348,6 +8355,12 @@ const FinanceModule = (function () {
             <thead><tr>${header.map(h => `<th style="${cellStyle(h, true)}">${h}</th>`).join('')}</tr></thead>
             <tbody>${rows.slice(1).map(r => {
               const obj = rowToObj(EXPENSE_COLS, r, 0);
+              // Payments released before the Remarks column existed have
+              // their remarks only on the request itself — show those too.
+              if (!obj.Remarks) {
+                const rq = requestsCache.find(x => x.RequestID === obj.RequestID);
+                if (rq && rq.PaymentRemarks) obj.Remarks = rq.PaymentRemarks;
+              }
               return `<tr>${header.map(h => `<td style="${cellStyle(h, false)}">${cellHtml(h, obj[h])}</td>`).join('')}</tr>`;
             }).join('')}</tbody>
           </table>
