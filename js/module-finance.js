@@ -2246,6 +2246,46 @@ const FinanceModule = (function () {
   let contractsSubView = 'list'; // 'list' | 'form'
   let contractFormPrefill = null;
 
+  // ADDED Dec 2026 — contract deletion, per explicit request: "Contract
+  // deletion can be done by FM, Secretary, President". Admins (developer)
+  // keep the usual override. Still requires normal Edit access to the
+  // Finance section (so a Read Only person, or an admin using View As,
+  // cannot delete). A contract that payment requests are already linked to
+  // is NOT deleted — that would leave those payments pointing at nothing —
+  // the user is told to set its Status to Terminated instead.
+  function canDeleteContracts() {
+    if (!currentSectionCanEdit || isViewingAs()) return false;
+    const p = currentPerson();
+    return pcIsFm(p) || isSecretaryPerson(p) || isPresidentPerson(p) || isAdmin(p);
+  }
+  async function deleteContract(contractId, body, container) {
+    const c = contractsCache.find(x => x.ContractID === contractId);
+    if (!c) return;
+    if (!canDeleteContracts()) { alert('Only the FM, Secretary or President can delete a contract.'); return; }
+    const linked = requestsCache.filter(r => r.ContractID === contractId);
+    if (linked.length) {
+      alert(`This contract can't be deleted — ${linked.length} payment request(s) are linked to it (${linked.slice(0, 3).map(r => r.RequestID).join(', ')}${linked.length > 3 ? ', …' : ''}).\n\nTo stop it being used, edit the contract and set its Status to Terminated instead.`);
+      return;
+    }
+    if (!confirm(`Delete this contract?\n\n${c.Vendor || '(no vendor)'} — ${c.Nature || c.Category || ''}\n${c.ContractID}\n\nThis cannot be undone.`)) return;
+    try {
+      // Re-read fresh so the row number is current even if rows were
+      // added or removed since the list was loaded.
+      const rows = await MVOA.sheetsRead(TAB_CONTRACTS, true);
+      const idx = rows.findIndex((r, i) => i > 0 && r[0] === contractId);
+      if (idx < 0) throw new Error('This contract no longer exists — it may already have been deleted.');
+      await MVOA.sheetsDeleteRows(TAB_CONTRACTS, [idx + 1]);
+      try {
+        const u = MVOA.getUser();
+        await MVOA.logAudit({ module: 'Finance', requestId: contractId, eventType: 'Contract deleted', comment: `${c.Vendor || ''} — ${c.Nature || c.Category || ''} (by ${u.name})`, statusAfter: '' });
+      } catch (e) { /* best-effort */ }
+      await loadAll(true);
+      renderContractsList(body, container);
+    } catch (e) {
+      alert('Could not delete contract: ' + e.message);
+    }
+  }
+
   function renderContractsList(body, container) {
     contractsSubView = 'list';
     const rows = contractsCache.slice().sort((a, b) => (a.Vendor || '').localeCompare(b.Vendor || ''));
@@ -2284,7 +2324,7 @@ const FinanceModule = (function () {
       // declared width the actual rendered width (padding/border
       // included) so the left offsets below line up exactly.
       const VENDOR_COL_W = 100, CATEGORY_COL_W = 100, NATURE_COL_W = 150,
-            VALIDTO_COL_W = 80, STATUS_COL_W = 75, ACTION_COL_W = 64;
+            VALIDTO_COL_W = 80, STATUS_COL_W = 75, ACTION_COL_W = 64 + (canDeleteContracts() ? 40 : 0);
       const colCell = (w) => `box-sizing:border-box;width:${w}px;min-width:${w}px;max-width:${w}px;white-space:normal;word-break:break-word;overflow-wrap:anywhere;`;
       body.querySelector('#fin-contracts-table').innerHTML = `
         <div style="overflow:auto;max-height:65vh;border:1px solid #e0e0e0;border-radius:8px;">
@@ -2309,7 +2349,7 @@ const FinanceModule = (function () {
                 <td style="${colCell(NATURE_COL_W)}">${escapeHtml(c.Nature)}</td>
                 <td style="${colCell(VALIDTO_COL_W)}">${c.EndDate ? escapeHtml(c.EndDate) : 'Open-ended'}</td>
                 <td style="${colCell(STATUS_COL_W)}color:${(expired || terminated) ? '#b3261e' : 'green'};font-weight:600;">${terminated ? 'Terminated' : expired ? 'Expired' : 'Active'}</td>
-                ${currentSectionCanEdit ? `<td style="${colCell(ACTION_COL_W)}text-align:center;"><button class="btn-secondary fin-edit-contract-btn" data-contract-id="${escapeHtml(c.ContractID)}" style="font-size:0.7rem;padding:4px 6px;">✏️ Edit</button></td>` : ''}
+                ${currentSectionCanEdit ? `<td style="${colCell(ACTION_COL_W)}text-align:center;"><button class="btn-secondary fin-edit-contract-btn" data-contract-id="${escapeHtml(c.ContractID)}" style="font-size:0.7rem;padding:4px 6px;">✏️ Edit</button>${canDeleteContracts() ? ` <button class="btn-secondary fin-delete-contract-btn" data-contract-id="${escapeHtml(c.ContractID)}" title="Delete contract" style="font-size:0.7rem;padding:4px 6px;margin-top:4px;color:#b3261e;border-color:#b3261e;">🗑️ Delete</button>` : ''}</td>` : ''}
               </tr>`;
             }).join('')}
           </tbody>
@@ -2323,6 +2363,9 @@ const FinanceModule = (function () {
           contractsSubView = 'form';
           renderContractForm(body, container);
         });
+      });
+      if (canDeleteContracts()) body.querySelectorAll('.fin-delete-contract-btn').forEach(btn => {
+        btn.addEventListener('click', () => deleteContract(btn.dataset.contractId, body, container));
       });
     }
   }
