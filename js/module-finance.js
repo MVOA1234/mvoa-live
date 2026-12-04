@@ -6076,8 +6076,39 @@ const FinanceModule = (function () {
   // Schedule D), newest first. Read-only history — same visual language
   // as My Requests, but from the approver's side of the transaction.
   // ───────────────────────────────────────────────────────────
+  // ADDED Dec 2026 — "My Approvals" can now be switched between the
+  // person's OWN decisions (default, unchanged) and EVERY decision made
+  // by anyone holding the same role (e.g. all Treasurer approvals/
+  // rejections, whoever made them). Role is worked out with the same
+  // role/title matching the approval engine uses (roleMatchesToken), so
+  // "same role" means exactly what it means everywhere else in Finance.
+  let myApprovalsScope = 'mine'; // 'mine' | 'role'
+  const MY_APPROVALS_ROLE_TOKENS = [['treasurer', 'Treasurer'], ['secretary', 'Secretary'], ['president', 'President'], ['operations head', 'Operations Head'], ['fm', 'FM']];
+  function myApprovalsRoleGroup(person) {
+    const hits = MY_APPROVALS_ROLE_TOKENS.filter(([tok]) => roleMatchesToken(person, tok));
+    return { tokens: hits.map(h => h[0]), label: hits.map(h => h[1]).join(' / ') };
+  }
+
   async function renderMyApprovals(body, container, filterMode) {
     const user = effectiveUser();
+    const viewerPerson = viewAsPerson || rolesCache.find(p => p.Name === user.name) || { Role: user.role, Title: user.title };
+    const roleGroup = myApprovalsRoleGroup(viewerPerson);
+    const hasRoleView = roleGroup.tokens.length > 0;
+    if (!hasRoleView) myApprovalsScope = 'mine';
+    const scopeRole = hasRoleView && myApprovalsScope === 'role';
+    const scopeToggleHtml = hasRoleView ? `
+      <div style="display:flex;gap:8px;flex-wrap:wrap;margin:0 0 12px;">
+        <button class="fin-myapprovals-scope-btn ${scopeRole ? 'btn-secondary' : 'btn-primary'}" data-scope="mine" style="margin:0;font-size:0.85rem;padding:5px 12px;">👤 My decisions</button>
+        <button class="fin-myapprovals-scope-btn ${scopeRole ? 'btn-primary' : 'btn-secondary'}" data-scope="role" style="margin:0;font-size:0.85rem;padding:5px 12px;">👥 All ${escapeHtml(roleGroup.label)} decisions</button>
+      </div>` : '';
+    const wireScopeToggle = () => {
+      body.querySelectorAll('.fin-myapprovals-scope-btn').forEach(btn => {
+        btn.addEventListener('click', () => {
+          myApprovalsScope = btn.dataset.scope;
+          renderMyApprovals(body, container, filterMode);
+        });
+      });
+    };
     body.innerHTML = `<p class="muted">Loading your approval history…</p>`;
     let allApprovals = [];
     let allNotes = [];
@@ -6092,7 +6123,7 @@ const FinanceModule = (function () {
       body.innerHTML = `<p class="error-text">Could not load approval history: ${escapeHtml(e.message)}</p>`;
       return;
     }
-    const mine = allApprovals.filter(a => a.ApproverName === user.name)
+    const mine = allApprovals.filter(a => scopeRole ? approvalMatchesGroup(a, roleGroup.tokens) : a.ApproverName === user.name)
       .filter(a => {
         if (!filterMode) return true;
         const req = requestsCache.find(r => r.RequestID === a.RequestID);
@@ -6110,12 +6141,16 @@ const FinanceModule = (function () {
         return (b.Timestamp || '').localeCompare(a.Timestamp || '');
       });
     if (!mine.length) {
-      body.innerHTML = `<p class="muted">You haven't approved or rejected anything yet.</p>`;
+      body.innerHTML = scopeToggleHtml + (scopeRole
+        ? `<p class="muted">No approvals or rejections have been recorded yet by anyone holding the ${escapeHtml(roleGroup.label)} role.</p>`
+        : `<p class="muted">You haven't approved or rejected anything yet.</p>`);
+      wireScopeToggle();
       return;
     }
-    body.innerHTML = mine.map((a, i) => {
+    body.innerHTML = scopeToggleHtml + mine.map((a, i) => {
       const req = requestsCache.find(r => r.RequestID === a.RequestID);
       const ok = a.Decision === 'Approved';
+      const who = a.ApproverName === user.name ? 'You' : (a.ApproverName || 'Someone');
       // Now uses the same shared NotesOpenedAt tracking as My Requests
       // and Approval Queue (see markNotesOpened/markNotesUnread) — was
       // previously a timestamp-comparison proxy that could never clear
@@ -6127,7 +6162,7 @@ const FinanceModule = (function () {
         <div class="mvoa-list-item">
           <div class="mvoa-row fin-myapproval-trail-toggle" data-idx="${i}" style="cursor:pointer;">
             <strong>${req ? escapeHtml(req.Category) + ' — ' + formatAmount(req.Amount) : escapeHtml(a.RequestID)}</strong>
-            <span class="mvoa-badge" style="color:${ok ? '#0f6e56' : '#a32d2d'};background:${ok ? '#eaf5ef' : '#fbeaea'};" title="This is the specific decision YOU made — not necessarily the request's current stage, which may have moved on since.">${ok ? '✅' : '❌'} You ${a.Decision === 'Approved' ? 'approved' : a.Decision.toLowerCase()}: ${escapeHtml(a.Stage)}</span>
+            <span class="mvoa-badge" style="color:${ok ? '#0f6e56' : '#a32d2d'};background:${ok ? '#eaf5ef' : '#fbeaea'};" title="This is the specific decision ${escapeHtml(a.ApproverName === user.name ? 'YOU' : (a.ApproverName || 'someone'))} made — not necessarily the request's current stage, which may have moved on since.">${ok ? '✅' : '❌'} ${escapeHtml(who)} ${a.Decision === 'Approved' ? 'approved' : a.Decision.toLowerCase()}: ${escapeHtml(a.Stage)}</span>
           </div>
           ${req && req.Vendor ? `<p class="muted" style="margin:4px 0;">To: ${escapeHtml(req.Vendor)}</p>` : ''}
           <p class="muted" style="margin:4px 0;font-size:0.8rem;">${formatDate(a.Timestamp)}${req ? ' · Requested by ' + escapeHtml(req.RequestedBy) : ''}</p>
@@ -6137,7 +6172,7 @@ const FinanceModule = (function () {
             // itself (Comment holds your rationale, reused here rather
             // than also printed bare below — see APPROVAL_COLS' note).
             a.AmountModified === 'TRUE'
-              ? `<p style="margin:4px 0;color:#185fa5;">✏️ You approved this at a modified amount: ${formatAmount(a.AmountAtDecision)} → ${formatAmount(a.ModifiedAmount)}${a.Comment ? ` — reason: "${escapeHtml(a.Comment)}"` : ''}</p>`
+              ? `<p style="margin:4px 0;color:#185fa5;">✏️ ${escapeHtml(who)} approved this at a modified amount: ${formatAmount(a.AmountAtDecision)} → ${formatAmount(a.ModifiedAmount)}${a.Comment ? ` — reason: "${escapeHtml(a.Comment)}"` : ''}</p>`
               : (a.Comment ? `<p style="margin:4px 0;">"${escapeHtml(a.Comment)}"</p>` : '')
           }
           ${
@@ -6218,6 +6253,7 @@ const FinanceModule = (function () {
     body.querySelectorAll('.fin-disable-ats-toggle').forEach(btn => {
       btn.addEventListener('click', () => toggleDisableAts(btn.dataset.requestId, container));
     });
+    wireScopeToggle();
   }
 
   async function renderMine(body, container, filterMode) {
