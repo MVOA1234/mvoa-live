@@ -4360,6 +4360,7 @@ const HSModule = (function () {
     const dayHeaders = Array.from({ length: daysInMonth }, (_, i) => i + 1);
     let bodyHtml = '';
     const pdfRows = [];
+    const floorNoteEntries = []; // FloorWise only — filled in the loop below
     shifts.forEach(shift => {
       if (shift) {
         // A single colspan cell here used to look right at rest, but a
@@ -4397,13 +4398,37 @@ const HSModule = (function () {
       // row under every category's matrix here (same lookup shape as
       // Performed By, just reading Notes instead) — previously this
       // only surfaced in Full History's per-entry drill-down.
+      // FloorWise templates: several floors' notes per day made this row
+      // absurdly tall in a one-day-wide column (and added pages to the
+      // PDF). The row now just flags that a day HAS notes (📝); the notes
+      // themselves are listed floor by floor under the table instead.
       const notesCells = dayHeaders.map(d => notesFor(d, shift));
-      bodyHtml += `<tr><td style="font-style:italic;white-space:normal;word-wrap:break-word;position:sticky;left:0;z-index:1;background:#fff;">Overall Notes</td>${notesCells.map(v => `<td class="muted" style="font-size:0.72rem;word-wrap:break-word;white-space:normal;">${v ? escapeHtml(v) : '—'}</td>`).join('')}</tr>`;
-      const notesRow = { Item: 'Overall Notes' };
-      dayHeaders.forEach((d, i) => notesRow[String(d)] = notesCells[i] || '');
+      if (isFloorWiseReport) {
+        dayHeaders.forEach(d => {
+          logsForDayShiftAll(d, shift).slice().reverse().forEach(l => {
+            if ((l.Notes || '').trim()) floorNoteEntries.push({ day: d, shift, floor: l.AssetName || '', by: l.PerformedBy || '', text: l.Notes.trim() });
+          });
+        });
+      }
+      const noteCellText = (v) => isFloorWiseReport ? (v ? '📝' : '') : v;
+      bodyHtml += `<tr><td style="font-style:italic;white-space:normal;word-wrap:break-word;position:sticky;left:0;z-index:1;background:#fff;">Overall Notes${isFloorWiseReport ? ' (see floor notes below)' : ''}</td>${notesCells.map(v => `<td class="muted" style="font-size:0.72rem;word-wrap:break-word;white-space:normal;">${noteCellText(v) ? escapeHtml(noteCellText(v)) : '—'}</td>`).join('')}</tr>`;
+      const notesRow = { Item: isFloorWiseReport ? 'Overall Notes (see floor notes below)' : 'Overall Notes' };
+      dayHeaders.forEach((d, i) => notesRow[String(d)] = noteCellText(notesCells[i]) || '');
       pdfRows.push(notesRow);
     });
 
+    // Floor notes list (FloorWise only): one line per day + floor, in
+    // date order, shown under the matrix and appended to the PDF.
+    const monthShort = new Date(year, month - 1, 1).toLocaleDateString('en-GB', { month: 'short' });
+    const floorNoteLabel = (e) => `${e.day} ${monthShort}${e.shift ? ' · ' + shiftLabel(e.shift) : ''} — ${e.floor || 'Notes'}`;
+    const floorNotesScreenHtml = floorNoteEntries.length ? `
+      <div class="card" style="max-width:100%;margin:12px 0 0;">
+        <strong>📝 Floor notes</strong>
+        ${floorNoteEntries.map(e => `<p style="margin:6px 0 0;font-size:0.85rem;"><strong>${escapeHtml(floorNoteLabel(e))}</strong>${e.by ? ` <span class="muted">(${escapeHtml(e.by)})</span>` : ''}: ${escapeHtml(e.text)}</p>`).join('')}
+      </div>` : '';
+    const floorNotesPdfHtml = floorNoteEntries.length ? `
+      <h2 style="color:#1d4e6b;font-size:1rem;margin:18px 0 6px;">Floor notes</h2>
+      ${floorNoteEntries.map(e => `<p style="margin:4px 0;font-size:0.8rem;"><strong>${escapeHtml(floorNoteLabel(e))}</strong>${e.by ? ` (${escapeHtml(e.by)})` : ''}: ${escapeHtml(e.text)}</p>`).join('')}` : '';
     tableEl.innerHTML = `
       <div class="mvoa-row" style="margin-bottom:8px;">
         <p class="muted" style="margin:0;">${escapeHtml(categoryLabel(monthlyReportCategory))} — ${escapeHtml(template.Name)}${assetLabel ? ' — ' + escapeHtml(assetLabel) : ''}</p>
@@ -4415,11 +4440,12 @@ const HSModule = (function () {
           <tbody>${bodyHtml}</tbody>
         </table>
       </div>
+      ${floorNotesScreenHtml}
     `;
     tableEl.querySelector('#hs-monthly-pdf').addEventListener('click', () => {
       const pdfColumns = ['Item', ...dayHeaders.map(String)];
       const title = `Monthly Report — ${categoryLabel(monthlyReportCategory)} — ${template.Name}${assetLabel ? ' — ' + assetLabel : ''} — ${monthlyReportMonth}`;
-      printTablePdf(title, pdfColumns, pdfRows);
+      printTablePdf(title, pdfColumns, pdfRows, floorNotesPdfHtml);
     });
   }
 
@@ -6947,7 +6973,7 @@ const HSModule = (function () {
   // numbers as string keys: columns=['Item','1','2',...], rows=[{Item:
   // 'Fuel Level', '1':'Pass', '2':'Fail', ...}]).
   // ───────────────────────────────────────────────────────────
-  function printTablePdf(title, columns, rows) {
+  function printTablePdf(title, columns, rows, extraHtml) {
     const win = window.open('', '_blank');
     const tableRows = rows.map(r => `<tr>${columns.map(c => `<td>${escapeHtml(String(r[c] !== undefined && r[c] !== '' && r[c] !== null ? r[c] : '—'))}</td>`).join('')}</tr>`).join('');
     win.document.write(`
@@ -7008,6 +7034,7 @@ const HSModule = (function () {
           <thead><tr>${columns.map(c => `<th>${escapeHtml(c)}</th>`).join('')}</tr></thead>
           <tbody>${tableRows || `<tr><td colspan="${columns.length}">No data.</td></tr>`}</tbody>
         </table>
+        ${extraHtml || ''}
         <script>
           window.onload = () => { window.print(); };
           document.getElementById('back-to-app-btn').addEventListener('click', () => {
