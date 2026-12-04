@@ -4210,6 +4210,24 @@ const HSModule = (function () {
     // silently hide a later, more complete submission's data — instead,
     // always prefer the MOST RECENT log for a given day+shift, since a
     // later submission is the one meant to stand for that shift.
+    // ADDED Dec 2026 — FloorWise templates (e.g. Club House Monthly) write
+    // ONE log per floor, all on the same day. The "latest log wins" rule
+    // below is right for a retried/resubmitted checklist, but for a
+    // FloorWise template it silently hid every floor except whichever was
+    // submitted last that day (e.g. only the Terrace showing on a day the
+    // whole building was inspected). For these templates the report now
+    // looks across ALL of that day's logs, latest first, so each item
+    // shows the result from its own floor's log (and a floor submitted
+    // twice still shows its most recent submission).
+    const isFloorWiseReport = template.FloorWise === 'TRUE' || template.FloorWise === 'true';
+    function logsForDayShiftAll(day, shift) {
+      const dateStr = new Date(year, month - 1, day).toDateString();
+      return logsCache.filter(l => l.TemplateID === template.TemplateID &&
+        shiftDayBucket(l.Timestamp, shift) === dateStr &&
+        (!shift || l.Shift === shift || (l.Shift === '2nd3rd' && (shift === '2nd' || shift === '3rd'))) &&
+        (!monthlyReportAssetId || l.AssetID === monthlyReportAssetId))
+        .sort((a, b) => new Date(b.Timestamp) - new Date(a.Timestamp));
+    }
     function logForDayShift(day, shift) {
       const dateStr = new Date(year, month - 1, day).toDateString();
       const matches = logsCache.filter(l => l.TemplateID === template.TemplateID &&
@@ -4226,9 +4244,16 @@ const HSModule = (function () {
     }
 
     function cellFor(itemId, day, shift) {
-      const log = logForDayShift(day, shift);
+      let log = logForDayShift(day, shift);
       if (!log) return null;
-      const result = results.find(r => r.LogID === log.LogID && r.ItemID === itemId) || null;
+      let result = results.find(r => r.LogID === log.LogID && r.ItemID === itemId) || null;
+      if (!result && isFloorWiseReport) {
+        // Not in the day's latest log — look in the day's other floors' logs.
+        for (const l of logsForDayShiftAll(day, shift)) {
+          const r = results.find(x => x.LogID === l.LogID && x.ItemID === itemId);
+          if (r) { log = l; result = r; break; }
+        }
+      }
       if (!result) return null;
       // Carry the log's Overall Notes along with the result — used by
       // AssetList cells so an empty "nothing to report" entry (e.g. all
@@ -4312,10 +4337,22 @@ const HSModule = (function () {
       return resultObj.Result || '';
     }
     function performedByFor(day, shift) {
+      if (isFloorWiseReport) {
+        const names = [];
+        logsForDayShiftAll(day, shift).forEach(l => { if (l.PerformedBy && !names.includes(l.PerformedBy)) names.push(l.PerformedBy); });
+        return names.join(', ');
+      }
       const log = logForDayShift(day, shift);
       return log ? log.PerformedBy : '';
     }
     function notesFor(day, shift) {
+      if (isFloorWiseReport) {
+        // One entry per floor that day, oldest first, labelled by floor.
+        return logsForDayShiftAll(day, shift).slice().reverse()
+          .filter(l => (l.Notes || '').trim())
+          .map(l => `${l.AssetName ? l.AssetName + ': ' : ''}${l.Notes.trim()}`)
+          .join(' | ');
+      }
       const log = logForDayShift(day, shift);
       return log ? (log.Notes || '') : '';
     }
