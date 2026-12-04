@@ -7416,6 +7416,17 @@ const FinanceModule = (function () {
     return rolesCache.find(p => p.Name === user.name) || { Name: user.name, Role: user.role, Title: user.title };
   }
 
+  // ADDED Dec 2026 — the Payments tab (and its tab-count badge) used to
+  // decide what to show from currentPerson(), i.e. the REAL logged-in
+  // user, so "View as Deepa" still showed the developer's all-roles
+  // admin view. This returns the impersonated person's Roles row while
+  // View As is active, otherwise the real person. Read-only use only —
+  // every write button in the Payments tab is already hidden while
+  // viewing as someone else (currentSectionCanEdit is forced false).
+  function paymentsViewPerson() {
+    return viewAsPerson || currentPerson();
+  }
+
   // Bug found in testing: the "Payments" nav-tab count used to tally EVERY
   // request sitting anywhere in the payment pipeline, regardless of which
   // stage — but Accountant/Treasurer/Disbursement Officer each only see
@@ -7426,7 +7437,7 @@ const FinanceModule = (function () {
   // the sections rendered in renderPayments, so the badge can't disagree
   // with the tab's own content again.
   function paymentsVisibleForCurrentUser() {
-    const person = currentPerson();
+    const person = paymentsViewPerson();
     const isAcct = isAccountantPerson(person);
     const isTres = isTreasurerPerson(person);
     const isDisb = isDisbursementOfficerPerson(person);
@@ -7463,7 +7474,7 @@ const FinanceModule = (function () {
   }
 
   async function renderPayments(body, container) {
-    const person = currentPerson();
+    const person = paymentsViewPerson();
     const isAcct = isAccountantPerson(person);
     const isTres = isTreasurerPerson(person);
     const isDisb = isDisbursementOfficerPerson(person);
